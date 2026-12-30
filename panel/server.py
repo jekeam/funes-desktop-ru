@@ -61,7 +61,12 @@ def source():
     return None
 sys.path.insert(0,str(P))
 from backups import Backups,pick
-import connector
+import connector,updates
+updater=updates.Manager(B)
+trial=os.environ.pop('FUNES_UPDATE_TRIAL','')
+restarting=False
+UPGRADE='Обновление панели'
+changes=threading.Lock()
 plans=Backups(B,source,write,log,lambda *args:fun(*args))
 def run(args,home=W,timeout=3600):
     env=dict(os.environ,FUNES_HOME=str(home),HF_HUB_CACHE=str(B/'models'),HF_HUB_OFFLINE='1',HF_HUB_DISABLE_TELEMETRY='1')
@@ -194,12 +199,17 @@ seq=0
 def perform(action,d):
     global job,result,last,seq
     if not gate.acquire(False):return False
-    job={'scheduled':'Резервное копирование','sync':'Синхронизация','import':'Импорт документа','remove':'Пересборка памяти','backup':'Создание архива','transfer':'Подготовка переноса','start':'Проверка памяти'}[action]
+    job={'upgrade':UPGRADE,'scheduled':'Резервное копирование','sync':'Синхронизация','import':'Импорт документа','remove':'Пересборка памяти','backup':'Создание архива','transfer':'Подготовка переноса','start':'Проверка памяти'}[action]
     def worker():
-        global job,result,last,seq
+        global job,result,last,seq,restarting
         try:
             flag('busy')
             message=''
+            if action=='upgrade':
+                updater.handoff(d.get('commit'),parent)
+                restarting=True
+                result=''
+                return
             if action=='scheduled':message=plans.run(bool(d.get('auto')))
             elif action=='sync':
                 src=source()
@@ -219,6 +229,8 @@ def perform(action,d):
         except Exception as e:
             result='Ошибка: '+str(e)[:280]
             log(result)
+            if action=='upgrade' and (B/'.updates').is_dir():
+                updates.report(B,result)
             if action in ('sync','start'):flag('problem')
         finally:
             flag('busy',False)
@@ -230,11 +242,13 @@ def perform(action,d):
 def scheduler():
     global last
     last=load(B/'sync-status.json',{}).get('time','')
-    perform('start',{})
+    if not trial:perform('start',{})
     due=0
     while True:
         time.sleep(1)
-        if has('exit') and not job:server.shutdown();return
+        if restarting or has('exit'):
+            if not job:server.shutdown();return
+            continue
         if not job and not plans.lock.locked() and plans.due():
             if perform('scheduled',{'auto':True}):continue
         if has('now'):flag('now',False);due=0
@@ -266,7 +280,8 @@ def search(d):
 def api(a,d):
     global cfg
     if a=='status':
-        return dict(**metrics,plan=plans.info(),job=job,seq=seq,result=result,last=last,paused=has('pause-sync'),error=has('problem'),sync=cfg['sync'],interval=cfg['seconds'],folder=str(W),startup=(Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/Startup/Funes Admin.lnk').exists(),items=catalog,copies=[dict(name=p.name,time=datetime.fromtimestamp(p.stat().st_mtime).isoformat()) for p in sorted(C.iterdir(),key=lambda x:x.stat().st_mtime,reverse=True) if p.suffix!='.partial'])
+        return dict(**metrics,update=updater.info(),plan=plans.info(),job=job,seq=seq,result=result,last=last,paused=has('pause-sync'),error=has('problem'),sync=cfg['sync'],interval=cfg['seconds'],folder=str(W),startup=(Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/Startup/Funes Admin.lnk').exists(),items=catalog,copies=[dict(name=p.name,time=datetime.fromtimestamp(p.stat().st_mtime).isoformat()) for p in sorted(C.iterdir(),key=lambda x:x.stat().st_mtime,reverse=True) if p.suffix!='.partial'])
+    if a=='update-check':return updater.check()
     if a=='connection':return connector.inspect(B,source)
     if a=='connect':
         state=connector.connect(B,source)
@@ -295,7 +310,7 @@ def api(a,d):
         write(B/'settings.json',cfg)
         flag('now')
         log('Настройки обновлены')
-    elif a in ('import','backup','transfer','sync','remove'):
+    elif a in ('import','backup','transfer','sync','remove','upgrade'):
         if a=='sync' and (not cfg['sync'] or has('pause-sync')):raise ValueError('Сначала включите синхронизацию')
         if not perform(a,d):raise ValueError('Сейчас идет другая операция')
     else:raise ValueError('Неизвестный запрос')
@@ -315,8 +330,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get('Host')!=HOST or self.path not in ['/','/ui.js','/ui.css']:return self.reply(404,b'{}')
         p=P/('index.html' if self.path=='/' else self.path[1:])
-        self.reply(200,p.read_bytes(),{'.js':'text/javascript','.css':'text/css','.html':'text/html'}[p.suffix])
+        blob=p.read_bytes()
+        if self.path=='/' and has('work-profile'):
+            blob=blob.replace('Локальная память'.encode(),'Рабочая память'.encode()).replace('ЛОКАЛЬНАЯ ПАМЯТЬ'.encode(),'РАБОЧАЯ ПАМЯТЬ'.encode())
+        self.reply(200,blob,{'.js':'text/javascript','.css':'text/css','.html':'text/html'}[p.suffix])
     def do_POST(self):
+        if trial and not has('ready'):return self.reply(503,b'{}')
         key=self.headers.get('X-Panel','')
         if self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or not authorized(key):return self.reply(403,b'{}')
         try:
@@ -327,7 +346,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not secrets.compare_digest(key,K):return self.reply(403,b'{}')
                 v=pair_device(d.get('previous'))
             elif self.path=='/forget':v=forget_device(key)
-            else:v=api(self.path[1:],d)
+            elif self.path in ('/status','/read','/logs','/search','/connection','/update-check','/pick-folder'):
+                v=api(self.path[1:],d)
+            else:
+                with changes:
+                    if restarting or job==UPGRADE:raise ValueError('Дождитесь обновления панели.')
+                    v=api(self.path[1:],d)
             self.reply(200,json.dumps(v,ensure_ascii=False).encode())
         except Exception as e:self.reply(400,json.dumps(dict(error=str(e)[:250])).encode())
 def watch():
@@ -341,9 +365,24 @@ def watch():
 if __name__=='__main__':
     try:
         server=ThreadingHTTPServer(('127.0.0.1',8787),Handler)
-        flag('ready')
         threading.Thread(target=watch,daemon=True).start()
-        threading.Thread(target=scheduler,daemon=True).start()
+        if trial:
+            if not re.fullmatch('[a-f0-9]{24}',trial):raise ValueError('Неверный номер обновления')
+            stage=B/'.updates'/trial
+            refresh()
+            (stage/'ready').touch()
+            def accept():
+                for _ in range(300):
+                    if (stage/'accepted').exists():
+                        shutil.rmtree(stage,ignore_errors=True)
+                        flag('ready')
+                        scheduler()
+                        return
+                    if has('exit'):break
+                    time.sleep(.25)
+                server.shutdown()
+        else:flag('ready')
+        threading.Thread(target=accept if trial else scheduler,daemon=True).start()
         server.serve_forever()
         flag('ready',False)
     except Exception:

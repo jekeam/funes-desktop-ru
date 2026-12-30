@@ -86,15 +86,52 @@ if(p=='search'){
 if(p=='upload')v.innerHTML=title('Импорт документов','Добавьте текст в локальный поиск.')+'<div class="card"><h2>Новый документ</h2><div class="drop">'+icon('upload')+'<h3>Выберите файл с компьютера</h3><p>TXT, MD, DOCX, CSV, JSON или LOG до 5 МБ</p><input type="file" id="file" accept=".txt,.md,.docx,.csv,.log,.json"></div><div class="spread"><p>Только текст. Перед загрузкой удалите пароли и ключи.</p>'+btn('import','Добавить в память','primary')+'</div></div>';
 if(p=='copies')v.innerHTML=title('Копии и перенос','Копии для переноса сохраняются в папке Copies.',btn('folder','Открыть папку'))+'<div class="spread notice" style="margin-bottom:16px">Архивы по расписанию и выбор папки'+btn('plans','Бекапы','','plans')+'</div>'+'<div class="pair equal"><div class="card stack"><h2>Резервная копия</h2><p>ZIP с переписками, документами и индексом. Экспорт ATIF добавляется, если включен в разделе Бекапы. Для восстановления закройте Funes и распакуйте папку work рядом с программой, сохранив прежнюю под другим именем.</p>'+btn('backup','Создать ZIP','','copies')+'</div><div class="card stack"><h2>На другой компьютер</h2><p>Готовая папка для Windows x64 с моделями, программой и памятью. Скопируйте ее целиком и запустите Funes.exe. Сбор новых чатов там выключен.</p>'+btn('transfer','Подготовить перенос','primary','copies')+'</div></div><div class="card"><h2>Сохраненные копии</h2><p>Копии не зашифрованы. Храните их в защищенном месте.</p>'+s.copies.map(i=>'<div class="row"><span class="ico">'+icon('copies')+'</span><span class="text path">'+esc(i.name)+'</span><time>'+date(i.time)+'</time></div>').join('')+(s.copies.length?'':empty('Копий пока нет'))+'</div>';
 if(p=='log'){v.innerHTML=title('Журнал','События панели и последний запуск индексации.',btn('log','Обновить','','sync'))+'<div class="card"><pre id="logs"></pre></div>';let l=$('#logs');api('logs').then(t=>{l.textContent=t;l.scrollTop=l.scrollHeight}).catch(e=>toast(e.message))}
-if(p=='settings')v.innerHTML=title('Настройки','Параметры этого компьютера.')+'<div class="card stack"><h2>Локальный профиль</h2><div class="details">'+detail('Запускать панель при входе в Windows','<input type="checkbox" id="auto" '+(s.startup?'checked':'')+'>')+detail('Собирать все местные чаты, включая архив','<input type="checkbox" id="enable" '+(s.sync?'checked':'')+'>')+detail('Интервал проверки','<select id="interval">'+[60,180,300,900].map(n=>'<option value="'+n+'" '+(n==s.interval?'selected':'')+'>'+n/60+' мин</option>').join('')+'</select>')+'</div><p>Отключение сбора не удаляет уже сохраненные записи. Синхронизация сохраняет вопросы и итоговые ответы.</p>'+btn('save','Сохранить','primary')+'</div><div class="card stack" style="margin-top:16px"><h2>Хранилище</h2><div class="path">'+esc(s.folder)+'</div><p>Этот браузер запоминает доступ на данном компьютере. Можно добавить страницу в закладки.</p>'+btn('forget','Отключить этот браузер')+'</div>';
+if(p=='settings'){v.innerHTML=title('Настройки','Параметры этого компьютера.')+'<section class="card stack" id="updates"><div class="spread"><h2>Обновления панели</h2><span class="tag" id="build"></span></div><p>Источник - GitHub, jekeam/funes-desktop-ru, ветка main. Перед перезапуском панель сохранит копию памяти и настроек.</p><div class="actions">'+btn('update-check','Проверить обновления','','sync')+btn('upgrade','Обновить','primary')+'</div><p id="update-result" role="status"></p></section><div class="card stack" style="margin-top:16px"><h2>Локальный профиль</h2><div class="details">'+detail('Запускать панель при входе в Windows','<input type="checkbox" id="auto" '+(s.startup?'checked':'')+'>')+detail('Собирать все местные чаты, включая архив','<input type="checkbox" id="enable" '+(s.sync?'checked':'')+'>')+detail('Интервал проверки','<select id="interval">'+[60,180,300,900].map(n=>'<option value="'+n+'" '+(n==s.interval?'selected':'')+'>'+n/60+' мин</option>').join('')+'</select>')+'</div><p>Отключение сбора не удаляет уже сохраненные записи. Синхронизация сохраняет вопросы и итоговые ответы.</p>'+btn('save','Сохранить','primary')+'</div><div class="card stack" style="margin-top:16px"><h2>Хранилище</h2><div class="path">'+esc(s.folder)+'</div><p>Этот браузер запоминает доступ на данном компьютере. Можно добавить страницу в закладки.</p>'+btn('forget','Отключить этот браузер')+'</div>';updateCard()}
 }
 async function read(b){let id=b.dataset.id,rows=await api('read',{id});dlg.innerHTML='<div class="spread"><h2 class="cut">'+esc(s.items.find(i=>i.id==id)?.title)+'</h2>'+btn('close','Закрыть','plain','close')+'</div><div class="messages">'+rows.map(r=>'<article class="msg '+(r.role=='user'?'user':'')+(r.id==b.dataset.sid&&r.seq==b.dataset.seq?' match':'')+'"><small>'+(id.startsWith('doc-')?'Текст':r.role=='user'?'Вы':'Ассистент')+' · '+date(r.ts)+'</small><div>'+esc(r.text)+'</div></article>').join('')+'</div><div class="spread"><small>Записей: '+rows.length+'</small>'+btn('remove','Исключить из памяти','danger')+'</div>';dlg.dataset.id=id;dlg.showModal();$('.match')?.scrollIntoView({block:'center'})}
+let checking=false,offered=null,updateNote='',installing=false;
+function updateCard(){
+ if(!$('#updates'))return;
+ const check=$('#updates [data-a="update-check"]'),install=$('#updates [data-a="upgrade"]');
+ const active=installing||s.job==='Обновление панели';
+ $('#build').textContent='Версия '+(s.update?.version||'');
+ check.disabled=checking||active;
+ install.hidden=!offered?.available;
+ install.disabled=active||checking||!!s.job;
+ const note=active?'Обновление и перезапуск...':checking?'Проверяем GitHub...':updateNote||s.update?.message||'';
+ const out=$('#update-result');
+ const suffix=!active&&offered?.available&&s.job?' Дождитесь завершения текущей операции.':'';
+ if(out.textContent!==note+suffix)out.textContent=note+suffix;
+ out.hidden=!note;
+}
+async function checkUpdate(){
+ checking=true;offered=null;updateCard();
+ try{
+  offered=await api('update-check');
+  updateNote=offered.available?'Доступна версия '+offered.version+' (коммит '+offered.commit.slice(0,7)+').':'Установлена последняя версия.';
+ }catch(e){updateNote=e.message==='Failed to fetch'?'Панель недоступна. Повторите проверку.':e.message}
+ finally{checking=false;updateCard()}
+}
+async function installUpdate(){
+ if(!offered?.available||installing)return;
+ installing=true;updateNote='';updateCard();
+ try{await api('upgrade',{commit:offered.commit});offered=null}
+ catch(e){installing=false;updateNote=e.message;updateCard();return}
+ await poll()
+}
 async function poll(){
  if(waiting||locked)return;waiting=true;
- try{let old=s,first=!s.items;s=await api('status');updateState();
+ try{let old=s,first=!s.items;s=await api('status');
+ if((installing||old.update?.version!==s.update?.version)&&old.update&&s.update&&old.update.boot!==s.update.boot){
+  if(page==='settings')history.replaceState(null,'','/#/settings');
+  location.reload();return
+ }
+ if(installing&&old.seq!==s.seq&&s.result&&s.result.startsWith('Ошибка:')){installing=false;updateNote=s.result}
+ updateState();
+ if(page==='settings')updateCard();
  $('.local').innerHTML=icon('db')+' Локальная база<small>'+esc(s.folder)+'</small>';
  if(page=='plans')planStatus();
- if(first)go(initial=='copies'?'copies':'home');
+ if(first)go(['copies','settings'].includes(initial)?initial:'home');
  if(lastJob!=-1&&lastJob!=s.seq&&s.result&&s.result!='Синхронизация завершена')toast(s.result);
  if(!first&&(lastJob!=s.seq||old.paused!=s.paused||old.startup!=s.startup||old.sync!=s.sync)){
  if(page=='home')overview();if(page=='copies')go('copies');if(page=='chats')list()}
@@ -104,6 +141,8 @@ async function poll(){
 document.onclick=async e=>{let b=e.target.closest('button');if(!b||!s.items)return;let a=b.dataset.a;
 try{if(b.dataset.id)return await read(b);if(!a)return;if(a in pages)return go(a);if(a=='close')return dlg.close();
 let d={};
+if(a=='update-check')return checkUpdate();
+if(a=='upgrade')return installUpdate();
 if(a=='forget'){
  if(!confirm('Отключить этот браузер? Доступ можно вернуть через значок F в трее.'))return;
  await api('forget');key='';try{localStorage.removeItem(accessName);sessionStorage.removeItem(accessName)}catch{}

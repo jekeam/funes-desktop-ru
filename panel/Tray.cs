@@ -12,6 +12,7 @@ class Funes:ApplicationContext {
  static string link=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Funes Admin.lnk");
  static string address="http://127.0.0.1:8787/";
  static string token;
+ static bool trial=Environment.GetEnvironmentVariable("FUNES_UPDATE_TRIAL")!=null;
  static EventWaitHandle ev;
  static Mutex mutex;
  static string file(string s){return Path.Combine(dir,s);}
@@ -30,7 +31,7 @@ class Funes:ApplicationContext {
     mutex=new Mutex(true,@"Local\FunesWork8787",out first);
     ev=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\FunesWorkOpen");
     if(args.Length>0 && args[0]=="--copies")Signal("copies.flag"); if(!first){if(args.Length==0 || Has("copies.flag"))ev.Set();return;}
-    try { Application.Run(new Funes(args)); } catch(Exception e){MessageBox.Show(e.Message,"Funes");}
+    try { Application.Run(new Funes(args)); } catch(Exception e){if(!trial)MessageBox.Show(e.Message,"Funes");}
     finally{mutex.ReleaseMutex();}
  }
  NotifyIcon tray=new NotifyIcon();
@@ -79,7 +80,7 @@ class Funes:ApplicationContext {
    timer.Interval=700;timer.Tick+=(s,e)=>Tick();timer.Start();
  }
  void Tick(){
-   if(server.HasExited){timer.Stop();tray.Visible=false;tray.Dispose();if(server.ExitCode!=0) MessageBox.Show("Панель не запустилась. Проверьте порт 8787 и panel-error.log.","Funes");ExitThread();return;}
+   if(server.HasExited){timer.Stop();tray.Visible=false;tray.Dispose();if(server.ExitCode!=0 && !trial) MessageBox.Show("Панель не запустилась. Проверьте порт 8787 и panel-error.log.","Funes");ExitThread();return;}
    if(ev.WaitOne(0))open=true;
    try{
     if(Has("startup-on.flag")||Has("startup-off.flag")){

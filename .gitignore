@@ -15,10 +15,12 @@
 !/panel/connector.py
 !/panel/index.html
 !/panel/server.py
+!/panel/updates.py
 !/panel/ui.css
 !/panel/ui.js
 !/tests/
 !/tests/check.py
+!/tests/updates_check.py
 !/docs/
 !/docs/guide.md
 !/docs/screenshots/
