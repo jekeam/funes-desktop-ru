@@ -36,7 +36,7 @@ async function pair(){
 function lockScreen(){
  if(locked)return;locked=true;
  if(dlg.open)dlg.close();dlg.innerHTML='';s={};lastJob=-1;
- $('#state').textContent='Нет доступа';$('#state').className='warn';$('#banner').textContent='';
+ showState('error','Нет доступа');
  $('.local').textContent='Локальная база';
  v.innerHTML=title('Подключение браузера','Дважды нажмите F в трее. Этот браузер запомнит доступ на данном ПК.');
 }
@@ -51,7 +51,23 @@ function detail(k,t){return '<div class="spread"><span class="muted">'+k+'</span
 function stat(i,t,n){return '<div class="card stat"><div class="spread"><span class="muted">'+t+'</span><span class="ico">'+icon(i)+'</span></div><strong>'+num(n)+'</strong></div>'}
 function rows(items){return items.map(it=>'<button class="row" data-id="'+esc(it.id)+'"><span class="ico">'+icon(it.doc?'doc':'chats')+'</span><span class="text"><span class="cut">'+esc(it.title)+'</span><small>'+(it.doc?'Документ':'Сообщений: '+num(it.n))+'</small></span><time>'+date(it.ts)+'</time>'+icon('right')+'</button>').join('')||empty('Записей пока нет')}
 function chart(){let a=Array.from({length:14},(_,i)=>{let d=new Date();d.setDate(d.getDate()-13+i);let iso=[d.getFullYear(),('0'+(d.getMonth()+1)).slice(-2),('0'+d.getDate()).slice(-2)].join('-');return [d.getDate(),s.days?.[iso]||0,d.toLocaleDateString('ru-RU')]});let max=Math.max(1,...a.map(x=>x[1]));return '<div class="spread"><h2>Сообщения за 14 дней</h2><span class="tag">'+num(a.reduce((n,x)=>n+x[1],0))+' всего</span></div><div class="plot">'+a.map(([d,n,t])=>'<div class="bar" title="'+t+' - '+n+'"><b>'+(n||'')+'</b><i style="height:'+Math.round(n/max*120)+'px"></i><label>'+d+'</label></div>').join('')+'</div>'}
-const status=()=>s.job||(s.error?'Проверьте журнал':!s.sync?'Без синхронизации':s.paused?'На паузе':'Синхронизация активна');
+function showState(kind,label,action='',hint=''){
+ const el=$('#state');
+ if(el.textContent!==label)el.textContent=label;
+ el.className=kind;
+ el.disabled=!action;
+ el.dataset.a=action;
+ el.title=hint||label;
+ el.setAttribute('aria-label',hint?label+'. '+hint:label);
+}
+function updateState(){
+ if(s.error)return showState('error','Ошибка синхронизации','log','Открыть журнал');
+ if(s.plan?.error)return showState('error','Ошибка бекапа','plans','Открыть раздел Бекапы');
+ if(s.job)return showState('busy',s.job==='Синхронизация'?'Идет синхронизация':s.job);
+ if(!s.sync)return showState('warn','Сбор выключен','settings','Открыть настройки');
+ if(s.paused)return showState('warn','На паузе');
+ showState('ok','Синхронизация активна');
+}
 function overview(){
 v.innerHTML=title('Обзор памяти','История чатов и добавленные документы.','<div class="actions">'+btn('link','Подключение',s.sync?'':'primary','link')+(s.sync&&!s.paused?btn('sync','Обновить сейчас','primary','sync'):'')+'</div>')+
 '<div class="stats">'+stat('chats','Чаты',s.chats)+stat('messages','Сообщения',s.messages)+stat('db','Фрагменты',s.chunks)+stat('doc','Документы',s.docs)+'</div><div class="pair"><div class="card">'+chart()+'</div><div class="card"><h2>Синхронизация</h2><div class="details">'+detail('Обновлено',date(s.last))+detail('Интервал',s.interval/60+' мин')+detail('Автозапуск',s.startup?'Включен':'Выключен')+detail('База на диске',((s.size||0)/1048576).toFixed(1)+' МБ')+'</div><div class="actions">'+(s.sync?btn('pause',s.paused?'Продолжить':'Пауза'):'')+btn('log','Журнал','plain')+'</div></div></div><div class="card"><div class="spread"><h2>Последние записи</h2>'+btn('chats','Все записи','plain','right')+'</div><div class="list">'+rows(s.items.slice(0,6))+'</div></div>'}
@@ -75,16 +91,15 @@ if(p=='settings')v.innerHTML=title('Настройки','Параметры эт
 async function read(b){let id=b.dataset.id,rows=await api('read',{id});dlg.innerHTML='<div class="spread"><h2 class="cut">'+esc(s.items.find(i=>i.id==id)?.title)+'</h2>'+btn('close','Закрыть','plain','close')+'</div><div class="messages">'+rows.map(r=>'<article class="msg '+(r.role=='user'?'user':'')+(r.id==b.dataset.sid&&r.seq==b.dataset.seq?' match':'')+'"><small>'+(id.startsWith('doc-')?'Текст':r.role=='user'?'Вы':'Ассистент')+' · '+date(r.ts)+'</small><div>'+esc(r.text)+'</div></article>').join('')+'</div><div class="spread"><small>Записей: '+rows.length+'</small>'+btn('remove','Исключить из памяти','danger')+'</div>';dlg.dataset.id=id;dlg.showModal();$('.match')?.scrollIntoView({block:'center'})}
 async function poll(){
  if(waiting||locked)return;waiting=true;
- try{let old=s,first=!s.items;s=await api('status');$('#state').textContent=status();$('#state').className=s.error||s.paused||!s.sync?'warn':'';
+ try{let old=s,first=!s.items;s=await api('status');updateState();
  $('.local').innerHTML=icon('db')+' Локальная база<small>'+esc(s.folder)+'</small>';
- $('#banner').textContent=s.job?s.job+'...':s.plan?.error?'Ошибка резервного копирования. Откройте раздел Бекапы.':s.error?'Ошибка синхронизации. Подробности в журнале.':'';
  if(page=='plans')planStatus();
  if(first)go(initial=='copies'?'copies':'home');
  if(lastJob!=-1&&lastJob!=s.seq&&s.result&&s.result!='Синхронизация завершена')toast(s.result);
  if(!first&&(lastJob!=s.seq||old.paused!=s.paused||old.startup!=s.startup||old.sync!=s.sync)){
  if(page=='home')overview();if(page=='copies')go('copies');if(page=='chats')list()}
  lastJob=s.seq;
- }catch(e){if(!locked){$('#state').textContent='Переподключение...';$('#state').className='warn';$('#banner').textContent=''}}finally{waiting=false}
+ }catch(e){if(!locked)showState('warn','Переподключение...')}finally{waiting=false}
 }
 document.onclick=async e=>{let b=e.target.closest('button');if(!b||!s.items)return;let a=b.dataset.a;
 try{if(b.dataset.id)return await read(b);if(!a)return;if(a in pages)return go(a);if(a=='close')return dlg.close();
@@ -110,7 +125,7 @@ await api('settings',{on,seconds:+$('#interval').value});if($('#auto').checked!=
 if(a=='pause')d.on=!s.paused;
 if(a=='remove'){if(!confirm('Исключить запись из поиска и будущей синхронизации? Пересборка займет несколько минут. Предыдущая база останется в Copies. Исходная переписка в приложении сохранится.'))return;d.id=dlg.dataset.id;dlg.close()}
 if(a=='import'){let f=$('#file').files[0];if(!f||f.size>5242880)return toast('Выберите файл до 5 МБ');d.name=f.name;d.file=await new Promise((ok,no)=>{let r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=no;r.readAsDataURL(f)})}
-await api(a,d);if(a=='import')$('#file').value='';if(a=='sync')toast('Проверяем новые сообщения');await poll()
+await api(a,d);if(a=='import')$('#file').value='';await poll()
 }catch(e){toast(e.message)}};
 window.onkeydown=e=>{if(e.ctrlKey&&e.code=='KeyK'&&s.items&&!dlg.open){e.preventDefault();go('search')}};
 window.addEventListener('storage',e=>{
