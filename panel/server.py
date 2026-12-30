@@ -18,6 +18,28 @@ def write(p,x):
     tmp=p.with_name(p.name+'.tmp')
     tmp.write_text(json.dumps(x,ensure_ascii=False),encoding='utf-8')
     tmp.replace(p)
+# Browser grants live outside memory, archives and portable copies.
+site_id=hashlib.sha256(str(B).casefold().encode()).hexdigest()[:24]
+pair_file=Path(os.environ['LOCALAPPDATA'])/'FunesDesktopAccess'/(site_id+'.json')
+pair_lock=threading.Lock()
+def grant_id(key):
+    return hashlib.sha256(key.encode('ascii')).hexdigest()
+def authorized(key):
+    if not re.fullmatch(r'[A-Fa-f0-9]{64}',key):return False
+    return secrets.compare_digest(key,K) or grant_id(key) in load(pair_file,[])
+def pair_device(previous):
+    with pair_lock:
+        pair_file.parent.mkdir(parents=True,exist_ok=True)
+        items=load(pair_file,[])
+        if isinstance(previous,str) and re.fullmatch(r'[a-f0-9]{64}',previous) and grant_id(previous) in items:
+            return dict(key=previous)
+        token=secrets.token_hex(32)
+        write(pair_file,items[-7:]+[grant_id(token)])
+        return dict(key=token)
+def forget_device(token):
+    with pair_lock:
+        write(pair_file,[i for i in load(pair_file,[]) if i!=grant_id(token)])
+    return True
 def flag(n,b=True):
     p=B/(n+'.flag')
     if b:p.touch()
@@ -295,11 +317,17 @@ class Handler(BaseHTTPRequestHandler):
         p=P/('index.html' if self.path=='/' else self.path[1:])
         self.reply(200,p.read_bytes(),{'.js':'text/javascript','.css':'text/css','.html':'text/html'}[p.suffix])
     def do_POST(self):
-        if self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or not secrets.compare_digest(self.headers.get('X-Panel',''),K):return self.reply(403,b'{}')
+        key=self.headers.get('X-Panel','')
+        if self.headers.get('Host')!=HOST or self.headers.get('Origin')!='http://'+HOST or not authorized(key):return self.reply(403,b'{}')
         try:
             n=int(self.headers.get('Content-Length',0))
             if not 0<n<7500000:raise ValueError('Неверный размер запроса')
-            v=api(self.path[1:],json.loads(self.rfile.read(n)))
+            d=json.loads(self.rfile.read(n))
+            if self.path=='/pair':
+                if not secrets.compare_digest(key,K):return self.reply(403,b'{}')
+                v=pair_device(d.get('previous'))
+            elif self.path=='/forget':v=forget_device(key)
+            else:v=api(self.path[1:],d)
             self.reply(200,json.dumps(v,ensure_ascii=False).encode())
         except Exception as e:self.reply(400,json.dumps(dict(error=str(e)[:250])).encode())
 def watch():

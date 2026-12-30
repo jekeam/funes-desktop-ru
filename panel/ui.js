@@ -1,7 +1,11 @@
 'use strict';
 const $=q=>document.querySelector(q),v=$('#view'),dlg=$('#dialog');
-let [incoming,initial]=location.hash.slice(1).split('/');let key=incoming||sessionStorage.funes;
-if(key){sessionStorage.funes=key;history.replaceState(null,'','/')}
+let [incoming,initial]=location.hash.slice(1).split('/');
+if(location.hash)history.replaceState(null,'','/');
+const accessName='funes.browser.v1';
+function access(){try{return localStorage.getItem(accessName)||sessionStorage.getItem(accessName)||''}catch{return ''}}
+let key=access(),locked=false;
+try{incoming=incoming||sessionStorage.funes;sessionStorage.removeItem('funes')}catch{}
 let s={},page='home',lastJob=-1,noticeTimer,query='',mode=false,filter='',tab='all',waiting=false;
 const paths={home:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',chats:'M20 14a4 4 0 0 1-4 4H9l-6 4V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4z M7 9h9 M7 13h6',search:'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M16 16l6 6',upload:'M12 16V3m-6 6 6-6 6 6 M3 15v5h18v-5',copies:'M6 3h14v14h-3 M3 7h13v14H3z',log:'M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h12',settings:'M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10 M7 4h4v4H7z M14 10h4v4h-4z M7 16h4v4H7z',sync:'M21 5v6h-6 M3 19v-6h6 M4 8a9 9 0 0 1 16 2 M20 16a9 9 0 0 1-16-2',doc:'M5 2h10l4 4v16H5z M14 2v6h5 M9 12h6 M9 16h6',db:'M3 6C3 1 21 1 21 6S3 11 3 6V18C3 23 21 23 21 18V6 M3 12C3 17 21 17 21 12',right:'M9 5l7 7-7 7',close:'M5 5l14 14M5 19 19 5',messages:'M3 4h14v11H8l-5 4zM20 8h1v13l-4-3h-5'};
 const icon=n=>'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+paths[n]+'"/></svg>';
@@ -13,10 +17,35 @@ paths.link='M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2 M14 10a5 5 0 0 0-7 0l-3 
 const pages={home:'Обзор',link:'Подключение',chats:'Переписки',search:'Поиск',upload:'Импорт',plans:'Бекапы',copies:'Копии и перенос',log:'Журнал',settings:'Настройки'};
 $('nav').innerHTML=Object.entries(pages).map(([id,t])=>btn(id,t,'',id)).join('');
 $('#quick').innerHTML=icon('search')+'Поиск по памяти <kbd>Ctrl K</kbd>';
-$('#quick').onclick=()=>go('search');
+$('#quick').onclick=()=>{if(s.items)go('search')};
 const empty=t=>'<div class="empty">'+t+'</div>';
-function toast(t){clearTimeout(noticeTimer);$('#toast').textContent=t;$('#toast').hidden=false;noticeTimer=setTimeout(()=>$('#toast').hidden=true,5500)}
-async function api(a,d={}){let r=await fetch('/'+a,{method:'POST',headers:{'X-Panel':key||'','Content-Type':'application/json'},body:JSON.stringify(d)});let j=await r.json();if(!r.ok)throw Error(j.error||'Откройте панель заново через значок Funes в трее.');return j}
+function toast(t){if(!t||locked)return;clearTimeout(noticeTimer);$('#toast').textContent=t;$('#toast').hidden=false;noticeTimer=setTimeout(()=>$('#toast').hidden=true,5500)}
+async function request(a,d,k){
+ return fetch('/'+a,{method:'POST',headers:{'X-Panel':k,'Content-Type':'application/json'},body:JSON.stringify(d),cache:'no-store',redirect:'error'})
+}
+async function pair(){
+ if(!incoming)return;
+ const token=incoming;incoming='';
+ try{
+  const r=await request('pair',{previous:key},token);
+  if(!r.ok)return;
+  key=(await r.json()).key;
+  try{localStorage.setItem(accessName,key)}catch{try{sessionStorage.setItem(accessName,key)}catch{}}
+ }catch{incoming=token}
+}
+function lockScreen(){
+ if(locked)return;locked=true;
+ if(dlg.open)dlg.close();dlg.innerHTML='';s={};lastJob=-1;
+ $('#state').textContent='Нет доступа';$('#state').className='warn';$('#banner').textContent='';
+ $('.local').textContent='Локальная база';
+ v.innerHTML=title('Подключение браузера','Дважды нажмите F в трее. Этот браузер запомнит доступ на данном ПК.');
+}
+async function api(a,d={}){
+ if(!key){lockScreen();throw Error('')}
+ const r=await request(a,d,key);
+ if(r.status===403){lockScreen();throw Error('')}
+ let j=await r.json();if(!r.ok)throw Error(j.error||'Запрос не выполнен');return j
+}
 function title(t,p,b=''){return '<div class="spread intro"><div><h1>'+t+'</h1><p>'+p+'</p></div>'+b+'</div>'}
 function detail(k,t){return '<div class="spread"><span class="muted">'+k+'</span><b>'+t+'</b></div>'}
 function stat(i,t,n){return '<div class="card stat"><div class="spread"><span class="muted">'+t+'</span><span class="ico">'+icon(i)+'</span></div><strong>'+num(n)+'</strong></div>'}
@@ -41,11 +70,11 @@ if(p=='search'){
 if(p=='upload')v.innerHTML=title('Импорт документов','Добавьте текст в локальный поиск.')+'<div class="card"><h2>Новый документ</h2><div class="drop">'+icon('upload')+'<h3>Выберите файл с компьютера</h3><p>TXT, MD, DOCX, CSV, JSON или LOG до 5 МБ</p><input type="file" id="file" accept=".txt,.md,.docx,.csv,.log,.json"></div><div class="spread"><p>Только текст. Перед загрузкой удалите пароли и ключи.</p>'+btn('import','Добавить в память','primary')+'</div></div>';
 if(p=='copies')v.innerHTML=title('Копии и перенос','Копии для переноса сохраняются в папке Copies.',btn('folder','Открыть папку'))+'<div class="spread notice" style="margin-bottom:16px">Архивы по расписанию и выбор папки'+btn('plans','Бекапы','','plans')+'</div>'+'<div class="pair equal"><div class="card stack"><h2>Резервная копия</h2><p>ZIP с переписками, документами и индексом. Экспорт ATIF добавляется, если включен в разделе Бекапы. Для восстановления закройте Funes и распакуйте папку work рядом с программой, сохранив прежнюю под другим именем.</p>'+btn('backup','Создать ZIP','','copies')+'</div><div class="card stack"><h2>На другой компьютер</h2><p>Готовая папка для Windows x64 с моделями, программой и памятью. Скопируйте ее целиком и запустите Funes.exe. Сбор новых чатов там выключен.</p>'+btn('transfer','Подготовить перенос','primary','copies')+'</div></div><div class="card"><h2>Сохраненные копии</h2><p>Копии не зашифрованы. Храните их в защищенном месте.</p>'+s.copies.map(i=>'<div class="row"><span class="ico">'+icon('copies')+'</span><span class="text path">'+esc(i.name)+'</span><time>'+date(i.time)+'</time></div>').join('')+(s.copies.length?'':empty('Копий пока нет'))+'</div>';
 if(p=='log'){v.innerHTML=title('Журнал','События панели и последний запуск индексации.',btn('log','Обновить','','sync'))+'<div class="card"><pre id="logs"></pre></div>';let l=$('#logs');api('logs').then(t=>{l.textContent=t;l.scrollTop=l.scrollHeight}).catch(e=>toast(e.message))}
-if(p=='settings')v.innerHTML=title('Настройки','Параметры этого компьютера.')+'<div class="card stack"><h2>Локальный профиль</h2><div class="details">'+detail('Запускать панель при входе в Windows','<input type="checkbox" id="auto" '+(s.startup?'checked':'')+'>')+detail('Собирать все местные чаты, включая архив','<input type="checkbox" id="enable" '+(s.sync?'checked':'')+'>')+detail('Интервал проверки','<select id="interval">'+[60,180,300,900].map(n=>'<option value="'+n+'" '+(n==s.interval?'selected':'')+'>'+n/60+' мин</option>').join('')+'</select>')+'</div><p>Отключение сбора не удаляет уже сохраненные записи. Синхронизация сохраняет вопросы и итоговые ответы.</p>'+btn('save','Сохранить','primary')+'</div><div class="card stack" style="margin-top:16px"><h2>Хранилище</h2><div class="path">'+esc(s.folder)+'</div><p>Панель доступна только на этом компьютере. Чтобы открыть ее снова, дважды нажмите значок Funes в трее.</p></div>';
+if(p=='settings')v.innerHTML=title('Настройки','Параметры этого компьютера.')+'<div class="card stack"><h2>Локальный профиль</h2><div class="details">'+detail('Запускать панель при входе в Windows','<input type="checkbox" id="auto" '+(s.startup?'checked':'')+'>')+detail('Собирать все местные чаты, включая архив','<input type="checkbox" id="enable" '+(s.sync?'checked':'')+'>')+detail('Интервал проверки','<select id="interval">'+[60,180,300,900].map(n=>'<option value="'+n+'" '+(n==s.interval?'selected':'')+'>'+n/60+' мин</option>').join('')+'</select>')+'</div><p>Отключение сбора не удаляет уже сохраненные записи. Синхронизация сохраняет вопросы и итоговые ответы.</p>'+btn('save','Сохранить','primary')+'</div><div class="card stack" style="margin-top:16px"><h2>Хранилище</h2><div class="path">'+esc(s.folder)+'</div><p>Этот браузер запоминает доступ на данном компьютере. Можно добавить страницу в закладки.</p>'+btn('forget','Отключить этот браузер')+'</div>';
 }
 async function read(b){let id=b.dataset.id,rows=await api('read',{id});dlg.innerHTML='<div class="spread"><h2 class="cut">'+esc(s.items.find(i=>i.id==id)?.title)+'</h2>'+btn('close','Закрыть','plain','close')+'</div><div class="messages">'+rows.map(r=>'<article class="msg '+(r.role=='user'?'user':'')+(r.id==b.dataset.sid&&r.seq==b.dataset.seq?' match':'')+'"><small>'+(id.startsWith('doc-')?'Текст':r.role=='user'?'Вы':'Ассистент')+' · '+date(r.ts)+'</small><div>'+esc(r.text)+'</div></article>').join('')+'</div><div class="spread"><small>Записей: '+rows.length+'</small>'+btn('remove','Исключить из памяти','danger')+'</div>';dlg.dataset.id=id;dlg.showModal();$('.match')?.scrollIntoView({block:'center'})}
 async function poll(){
- if(waiting)return;waiting=true;
+ if(waiting||locked)return;waiting=true;
  try{let old=s,first=!s.items;s=await api('status');$('#state').textContent=status();$('#state').className=s.error||s.paused||!s.sync?'warn':'';
  $('.local').innerHTML=icon('db')+' Локальная база<small>'+esc(s.folder)+'</small>';
  $('#banner').textContent=s.job?s.job+'...':s.plan?.error?'Ошибка резервного копирования. Откройте раздел Бекапы.':s.error?'Ошибка синхронизации. Подробности в журнале.':'';
@@ -55,11 +84,16 @@ async function poll(){
  if(!first&&(lastJob!=s.seq||old.paused!=s.paused||old.startup!=s.startup||old.sync!=s.sync)){
  if(page=='home')overview();if(page=='copies')go('copies');if(page=='chats')list()}
  lastJob=s.seq;
- }catch(e){$('#state').textContent='Нет связи';$('#banner').textContent=e.message;if(!s.items)v.innerHTML=title('Откройте Funes из трея','Дважды нажмите значок Funes рядом с часами.')}finally{waiting=false}
+ }catch(e){if(!locked){$('#state').textContent='Переподключение...';$('#state').className='warn';$('#banner').textContent=''}}finally{waiting=false}
 }
 document.onclick=async e=>{let b=e.target.closest('button');if(!b||!s.items)return;let a=b.dataset.a;
 try{if(b.dataset.id)return await read(b);if(!a)return;if(a in pages)return go(a);if(a=='close')return dlg.close();
 let d={};
+if(a=='forget'){
+ if(!confirm('Отключить этот браузер? Доступ можно вернуть через значок F в трее.'))return;
+ await api('forget');key='';try{localStorage.removeItem(accessName);sessionStorage.removeItem(accessName)}catch{}
+ lockScreen();return
+}
 if(a=='connect'){
  if(b.dataset.new=='yes'&&!confirm('Разрешить клиенту искать в этой памяти? В config.toml будет добавлен локальный сервер MCP. Сохранится копия настроек. Сбор чатов останется без изменений.'))return;
  b.disabled=true;b.textContent='Проверка...';
@@ -79,7 +113,13 @@ if(a=='import'){let f=$('#file').files[0];if(!f||f.size>5242880)return toast('В
 await api(a,d);if(a=='import')$('#file').value='';if(a=='sync')toast('Проверяем новые сообщения');await poll()
 }catch(e){toast(e.message)}};
 window.onkeydown=e=>{if(e.ctrlKey&&e.code=='KeyK'&&s.items&&!dlg.open){e.preventDefault();go('search')}};
-poll();setInterval(poll,3500);
+window.addEventListener('storage',e=>{
+ if(e.key!==accessName&&e.key!==null)return;
+ key=access();if(!key){lockScreen();return}
+ locked=false;poll()
+});
+async function startPanel(){await pair();await poll();setInterval(poll,3500)}
+startPanel();
 
 const partNames={memory:'Память',chats:'Чаты',settings:'Настройки',atif:'Экспорт ATIF'};
 function planStatus(){
