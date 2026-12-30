@@ -19,3 +19,11 @@
 !/panel/ui.js
 !/tests/
 !/tests/check.py
+!/docs/
+!/docs/guide.md
+!/docs/screenshots/
+!/docs/screenshots/overview.png
+!/docs/screenshots/search.png
+!/docs/screenshots/connection.png
+!/docs/screenshots/library.png
+!/docs/screenshots/backups.png
