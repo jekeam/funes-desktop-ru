@@ -20,6 +20,7 @@
 !/panel/ui.js
 !/tests/
 !/tests/check.py
+!/tests/backups_check.py
 !/tests/updates_check.py
 !/docs/
 !/docs/guide.md

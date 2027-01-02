@@ -25,6 +25,42 @@ def digest(p):
 def linked(p):
     return bool(p.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
+def session_files(folder):
+    # Both names may be visible while Codex compresses a transcript. Prefer the
+    # original until it disappears, and keep sessions in different folders apart.
+    files={}
+    for p in folder.rglob('*.jsonl*'):
+        if not p.name.endswith(('.jsonl','.jsonl.zst')) or p.is_dir():continue
+        plain=p.with_suffix('') if p.suffix=='.zst' else p
+        if p==plain or plain not in files:files[plain]=p
+    return files.values()
+
+def open_entry(path,name):
+    def checked(p,n):
+        if linked(p) or p.resolve()!=p.absolute():raise ValueError('В данных есть ссылка. Проверьте '+p.name)
+        info=zipfile.ZipInfo.from_file(p,arcname=n,strict_timestamps=False)
+        info.compress_type=zipfile.ZIP_STORED if n.endswith('.zst') else zipfile.ZIP_DEFLATED
+        return p.open('rb'),info
+
+    # Resolve the name and size before starting a ZIP member. Never switch
+    # sources after writing any bytes, or mask failures outside the chat logs.
+    try:
+        return checked(path,name)
+    except FileNotFoundError:
+        if not name.startswith(('chats/sessions/','chats/archived_sessions/')):raise
+    other=path.with_suffix('') if path.suffix=='.zst' else path.with_suffix('.jsonl.zst')
+    alternate=name.rsplit('/',1)[0]+'/'+other.name
+    try:
+        return checked(other,alternate)
+    except FileNotFoundError:
+        # A rename can briefly leave neither file visible. Recheck just this
+        # directory once. A genuinely missing session must fail the backup.
+        time.sleep(0.2)
+        current=set(path.parent.iterdir())
+        if path in current:return checked(path,name)
+        if other in current:return checked(other,alternate)
+        raise FileNotFoundError('Файл переписки исчез во время копирования. Проверьте '+path.name) from None
+
 def pick():
     from ctypes import wintypes as w
     class Browse(ctypes.Structure):
@@ -114,8 +150,8 @@ class Backups:
         if 'chats' in parts:
             if not src or not (src/'sessions').is_dir():raise ValueError('Исходные чаты на этом ПК не найдены')
             for part in ('sessions','archived_sessions'):
-                for p in (src/part).rglob('*'):
-                    if p.is_file() and p.name.endswith(('.jsonl','.jsonl.zst')):yield p,'chats/'+p.relative_to(src).as_posix()
+                for p in session_files(src/part):
+                    yield p,'chats/'+p.relative_to(src).as_posix()
             if (src/'session_index.jsonl').is_file():yield src/'session_index.jsonl','chats/session_index.jsonl'
         if 'settings' in parts:
             for name in ('settings.json','backup-plan.json'):
@@ -154,23 +190,21 @@ class Backups:
         name='Funes-'+root+'-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(4)+'.zip'
         final=folder/name
         tmp=folder/(name+'.partial')
-        entries=[(p,n,p.stat().st_size) for p,n in exported]
-        for p,n in self.sources(c):
-            if linked(p) or p.resolve()!=p.absolute():raise ValueError('В данных есть ссылка. Проверьте '+p.name)
-            entries.append((p,n,p.stat().st_size))
+        entries=[*exported,*self.sources(c)]
+        sizes=[]
         if not entries:raise ValueError('Не найдены данные для архива')
         for part,prefix in [('memory','work/'),('chats','chats/sessions/'),('settings','settings/')]:
-            if part in c['parts'] and not any(n.startswith(prefix) for _,n,_ in entries):raise ValueError('Один из выбранных разделов пуст')
+            if part in c['parts'] and not any(n.startswith(prefix) for _,n in entries):raise ValueError('Один из выбранных разделов пуст')
         manifest=dict(owner=c['owner'],created=stamp(),auto=auto,parts=c['parts'],count=len(entries),atif_sessions=len(exported))
         with tmp.open('xb') as fp:
             try:
                 with zipfile.ZipFile(fp,'w',zipfile.ZIP_DEFLATED,compresslevel=2,strict_timestamps=False) as z:
-                    for i,(p,n,length) in enumerate(entries):
+                    for i,(p,n) in enumerate(entries):
                         self.details='Файлов: '+str(i+1)+' из '+str(len(entries))
-                        info=zipfile.ZipInfo.from_file(p,arcname=n,strict_timestamps=False)
-                        info.compress_type=zipfile.ZIP_STORED if n.endswith('.zst') else zipfile.ZIP_DEFLATED
-                        with p.open('rb') as f,z.open(info,'w',force_zip64=length>=2**31) as out:
-                            remaining=length
+                        source,info=open_entry(p,n)
+                        with source as f,z.open(info,'w',force_zip64=info.file_size>=2**31) as out:
+                            remaining=info.file_size
+                            sizes.append((info.filename,remaining))
                             while remaining:
                                 block=f.read(min(remaining,1024*1024))
                                 if not block:raise OSError('Размер файла изменился, повторите копирование')
@@ -187,7 +221,7 @@ class Backups:
         try:
             self.details='Проверка ZIP'
             with zipfile.ZipFile(tmp) as z:
-                if z.testzip() or len(z.namelist())!=len(entries)+2 or any(z.getinfo(n).file_size!=sz for _,n,sz in entries):raise ValueError('Ошибка проверки ZIP')
+                if z.testzip() or len(z.namelist())!=len(entries)+2 or any(z.getinfo(n).file_size!=sz for n,sz in sizes):raise ValueError('Ошибка проверки ZIP')
             record=dict(folder=str(folder),name=name,time=stamp(),auto=auto,size=tmp.stat().st_size,parts=c['parts'],hash=digest(tmp))
             tmp.rename(final)
             return record
